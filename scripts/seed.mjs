@@ -37,7 +37,7 @@ async function seedDatabase() {
   } catch (error) {
     console.error("Error seeding database:", error);
   } finally {
-    await redisClient.disconnect(); 
+    if (redisClient.isOpen) await redisClient.close();
     console.log("Database seeding complete!");
   }
 }

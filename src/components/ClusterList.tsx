@@ -10,6 +10,7 @@ function ClusterItem({ feature }: { feature: DengueFeature }) {
   const [isExpanded, setIsExpanded] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [sendStatus, setSendStatus] = useState("");
+  const [isDemoNotice, setIsDemoNotice] = useState(false);
 
   const location = feature.properties.LOCALITY;
   const caseCount = feature.properties.CASE_SIZE;
@@ -23,6 +24,7 @@ function ClusterItem({ feature }: { feature: DengueFeature }) {
   // API call for dispatch
   const handleDispatchAlert = async () => {
     setIsSending(true);
+    setIsDemoNotice(false);
     setSendStatus("Dispatching alert...");
     try {
       const response = await fetch("/api/dengue-alert", {
@@ -31,19 +33,23 @@ function ClusterItem({ feature }: { feature: DengueFeature }) {
         body: JSON.stringify({ area: location, cases: caseCount }),
       });
 
-      if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 503) {
+        // SMS is switched off in the public demo
+        setIsDemoNotice(true);
+        setSendStatus(result.message);
+      } else if (!response.ok) {
         throw new Error(`Server responded with status: ${response.status}`);
+      } else {
+        setSendStatus(`Success: ${result.message}`);
       }
-
-      const result = await response.json();
-      setSendStatus(`Success: ${result.message}`);
     } catch (error) {
       setSendStatus("Error: Failed to dispatch alert.");
       console.error("Dispatch failed:", error);
     } finally {
       setIsSending(false);
-      // Clear the status message after 4 seconds
-      setTimeout(() => setSendStatus(""), 4000);
+      // Clear the status message after 6 seconds
+      setTimeout(() => setSendStatus(""), 6000);
     }
   };
 
@@ -92,7 +98,9 @@ function ClusterItem({ feature }: { feature: DengueFeature }) {
           className={`text-xs mt-2 ${
             sendStatus.startsWith("Error")
               ? "text-red-500"
-              : "text-green-600"
+              : isDemoNotice
+                ? "text-amber-600"
+                : "text-green-600"
           }`}
         >
           {sendStatus}

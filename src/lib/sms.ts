@@ -1,139 +1,101 @@
 // src/lib/sms.ts
-import { createClient } from "redis"; // Use the standard 'redis' package
+import { createClient } from "redis";
 import twilio from "twilio";
 
-// --- Setup Clients ---
-// Initialize the standard Redis client using your REDIS_URL.
-// This is the correct way to connect to a standard Redis provider like Redis Cloud.
-const redisClient = createClient({
-  url: process.env.REDIS_URL,
-});
+/**
+ * Real SMS sending is off unless SMS_ENABLED=true. The public demo leaves it
+ * off: an open endpoint that texts real phone numbers invites abuse and costs
+ * money. Set SMS_ENABLED=true (plus Redis/Twilio env vars) to run it locally.
+ */
+export const SMS_ENABLED = process.env.SMS_ENABLED === "true";
+export const SMS_DISABLED_MESSAGE = "SMS alerts are disabled in this public demo";
 
-// It's a best practice to log any potential connection errors.
-redisClient.on("error", (err) => console.error("Redis Client Error", err));
-
-// Initialize the Twilio client as before.
-const twilioClient = twilio(
-  process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN,
-);
-const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER;
-
-// --- Define the data structure for a subscriber ---
 interface Subscriber {
   phoneNumber: string;
   location: string;
   region: string;
 }
 
-// This is the key we use to store our list of subscribers in Redis.
 const SUBSCRIBERS_KEY = "subscribers";
 
-/**
- * Saves a new subscriber to the Redis database.
- * It ensures the connection is open before use and closed after.
- */
+// One connection per server instance, reused across requests (and across warm
+// serverless invocations). Opening and closing per call raced when requests
+// overlapped: one call could disconnect while another was mid-command.
+type Redis = ReturnType<typeof createClient>;
+let redisPromise: Promise<Redis> | null = null;
+
+function getRedis(): Promise<Redis> {
+  if (!redisPromise) {
+    const client = createClient({ url: process.env.REDIS_URL });
+    client.on("error", (err) => console.error("Redis Client Error", err));
+    redisPromise = client
+      .connect()
+      .then(() => client)
+      .catch((err) => {
+        redisPromise = null; // allow a retry on the next call
+        throw err;
+      });
+  }
+  return redisPromise;
+}
+
+// Created lazily so importing this module never fails when Twilio isn't configured.
+let twilioClient: ReturnType<typeof twilio> | null = null;
+function getTwilio() {
+  twilioClient ??= twilio(
+    process.env.TWILIO_ACCOUNT_SID,
+    process.env.TWILIO_AUTH_TOKEN,
+  );
+  return twilioClient;
+}
+
+async function getSubscribers(): Promise<Subscriber[]> {
+  const data = await (await getRedis()).get(SUBSCRIBERS_KEY);
+  return data ? JSON.parse(data) : [];
+}
+
 export async function saveSubscriber(
   phoneNumber: string,
   location: string,
   region: string,
 ) {
-  try {
-    // Ensure the client is connected before making a command.
-    if (!redisClient.isOpen) await redisClient.connect();
+  const subscribers = await getSubscribers();
+  if (subscribers.some((sub) => sub.phoneNumber === phoneNumber)) return;
 
-    // Get the current list of subscribers.
-    const data = await redisClient.get(SUBSCRIBERS_KEY);
-    const subscribers: Subscriber[] = data ? JSON.parse(data) : [];
-
-    // Check if the subscriber already exists to avoid duplicates.
-    const existing = subscribers.find((sub) => sub.phoneNumber === phoneNumber);
-    if (!existing) {
-      const newSubscribers = [
-        ...subscribers,
-        { phoneNumber, location, region },
-      ];
-      // Redis stores strings, so we must stringify our array before saving.
-      await redisClient.set(SUBSCRIBERS_KEY, JSON.stringify(newSubscribers));
-      console.log(`Subscriber saved: ${phoneNumber}`);
-    }
-  } catch (error) {
-    console.error("Error saving subscriber:", error);
-  } finally {
-    // It's crucial to disconnect in a serverless environment to free up connections.
-    if (redisClient.isOpen) await redisClient.disconnect();
-  }
+  await (await getRedis()).set(
+    SUBSCRIBERS_KEY,
+    JSON.stringify([...subscribers, { phoneNumber, location, region }]),
+  );
+  console.log(`Subscriber saved: ${phoneNumber}`);
 }
 
-/**
- * Sends an SMS alert to all subscribers in a specific dengue cluster location.
- */
-export async function sendDengueAlert(location: string, messageBody: string) {
-  try {
-    if (!redisClient.isOpen) await redisClient.connect();
-
-    const data = await redisClient.get(SUBSCRIBERS_KEY);
-    const subscribers: Subscriber[] = data ? JSON.parse(data) : [];
-
-    // Filter for subscribers whose location is an exact match.
-    const targetSubscribers = subscribers.filter(
-      (sub) => sub.location === location,
-    );
-
-    console.log(
-      `Found ${targetSubscribers.length} subscribers for DENGUE location: ${location}`,
-    );
-
-    if (targetSubscribers.length > 0) {
-      const promises = targetSubscribers.map((sub) =>
-        twilioClient.messages.create({
-          body: messageBody,
-          from: twilioPhoneNumber,
-          to: sub.phoneNumber,
-        }),
-      );
-      await Promise.all(promises);
-    }
-  } catch (error) {
-    console.error("Error sending dengue SMS:", error);
-  } finally {
-    if (redisClient.isOpen) await redisClient.disconnect();
-  }
+/** Sends messageBody to every matching subscriber; returns how many were texted. */
+async function sendToSubscribers(
+  matches: (sub: Subscriber) => boolean,
+  messageBody: string,
+): Promise<number> {
+  const targets = (await getSubscribers()).filter(matches);
+  await Promise.all(
+    targets.map((sub) =>
+      getTwilio().messages.create({
+        body: messageBody,
+        from: process.env.TWILIO_PHONE_NUMBER,
+        to: sub.phoneNumber,
+      }),
+    ),
+  );
+  return targets.length;
 }
 
-/**
- * Sends an SMS alert to all subscribers in a broad PSI region (e.g., "north").
- */
-export async function sendPsiAlert(region: string, messageBody: string) {
-  try {
-    if (!redisClient.isOpen) await redisClient.connect();
+/** Sends an SMS alert to all subscribers in a specific dengue cluster location. */
+export function sendDengueAlert(location: string, messageBody: string) {
+  return sendToSubscribers((sub) => sub.location === location, messageBody);
+}
 
-    const data = await redisClient.get(SUBSCRIBERS_KEY);
-    const subscribers: Subscriber[] = data ? JSON.parse(data) : [];
-
-    // Filter for subscribers whose region matches (case-insensitive).
-    const targetSubscribers = subscribers.filter(
-      (sub) => sub.region.toLowerCase() === region.toLowerCase(),
-    );
-
-    console.log(
-      `Found ${targetSubscribers.length} subscribers for PSI region: ${region}`,
-    );
-
-    if (targetSubscribers.length > 0) {
-      const promises = targetSubscribers.map((sub) =>
-        twilioClient.messages.create({
-          body: messageBody,
-          from: twilioPhoneNumber,
-          to: sub.phoneNumber,
-        }),
-      );
-      await Promise.all(promises);
-    }
-  } catch (error)
-  {
-    console.error("Error sending PSI SMS:", error);
-  } finally {
-    if (redisClient.isOpen) await redisClient.disconnect();
-  }
+/** Sends an SMS alert to all subscribers in a broad PSI region (e.g., "north"). */
+export function sendPsiAlert(region: string, messageBody: string) {
+  return sendToSubscribers(
+    (sub) => sub.region.toLowerCase() === region.toLowerCase(),
+    messageBody,
+  );
 }

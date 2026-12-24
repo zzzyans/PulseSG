@@ -1,6 +1,6 @@
 // src/app/dengue/page.tsx
 export const dynamic = 'force-dynamic';
-import { getCombinedHealthData } from "@/lib/data";
+import { getCombinedHealthData } from "@/lib/health";
 import DengueDashboard from "@/components/DengueDashboard";
 
 export default async function DenguePage() {

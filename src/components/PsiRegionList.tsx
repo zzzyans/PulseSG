@@ -13,11 +13,13 @@ interface RegionData {
 function PsiRegionItem({ regionData }: { regionData: RegionData }) {
   const [isSending, setIsSending] = useState(false);
   const [sendStatus, setSendStatus] = useState("");
+  const [isDemoNotice, setIsDemoNotice] = useState(false);
 
   const { region, psi, descriptor } = regionData;
 
   const handleDispatchAlert = async () => {
     setIsSending(true);
+    setIsDemoNotice(false);
     setSendStatus("Dispatching alert...");
     try {
       const response = await fetch("/api/psi-alert", {
@@ -25,14 +27,21 @@ function PsiRegionItem({ regionData }: { regionData: RegionData }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ region, psi, descriptor }),
       });
-      if (!response.ok) throw new Error("Server error");
-      const result = await response.json();
-      setSendStatus(`Success: ${result.message}`);
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 503) {
+        // SMS is switched off in the public demo
+        setIsDemoNotice(true);
+        setSendStatus(result.message);
+      } else if (!response.ok) {
+        throw new Error("Server error");
+      } else {
+        setSendStatus(`Success: ${result.message}`);
+      }
     } catch {
       setSendStatus("Error: Failed to dispatch alert.");
     } finally {
       setIsSending(false);
-      setTimeout(() => setSendStatus(""), 4000);
+      setTimeout(() => setSendStatus(""), 6000);
     }
   };
 
@@ -67,7 +76,9 @@ function PsiRegionItem({ regionData }: { regionData: RegionData }) {
           className={`text-xs text-right mt-2 ${
             sendStatus.startsWith("Error")
               ? "text-red-500"
-              : "text-green-600"
+              : isDemoNotice
+                ? "text-amber-600"
+                : "text-green-600"
           }`}
         >
           {sendStatus}

@@ -1,8 +1,10 @@
 // src/app/page.tsx
 export const dynamic = 'force-dynamic';
 import Link from "next/link";
-import { getCombinedHealthData } from "@/lib/data";
+import { getCombinedHealthData } from "@/lib/health";
 import HighlightCard from "@/components/HighlightCard";
+import NotificationSubscriber from "@/components/NotificationSubscriber";
+import { SMS_ENABLED } from "@/lib/sms";
 
 
 // --- ICONS ---
@@ -51,6 +53,13 @@ export default async function OverviewPage() {
           </Link>
         )}
       </div>
+
+      {/* Hidden in the public demo, where SMS is switched off (see lib/sms.ts) */}
+      {SMS_ENABLED && (
+        <div className="mt-6">
+          <NotificationSubscriber />
+        </div>
+      )}
     </div>
   );
 }

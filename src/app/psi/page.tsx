@@ -1,6 +1,6 @@
 // src/app/psi/page.tsx
 export const dynamic = 'force-dynamic';
-import { getCombinedHealthData } from "@/lib/data";
+import { getCombinedHealthData } from "@/lib/health";
 import PsiDashboard from "@/components/PsiDashboard";
 
 export default async function PsiPage() {
